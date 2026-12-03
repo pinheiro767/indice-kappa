@@ -1,4 +1,4 @@
-const CACHE_NAME = "verena-kappa-v1";
+const CACHE_NAME = "verena-kappa-v2";
 
 const FILES_TO_CACHE = [
   "./",
