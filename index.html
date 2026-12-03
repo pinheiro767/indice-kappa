@@ -592,64 +592,41 @@
       });
     }
 
+    function notaValida(v){return (typeof v==="number" || (typeof v==="string" && v.trim()!=="")) && Number.isInteger(Number(v)) && Number(v)>=1 && Number(v)<=5;}
+
     function getPairsByField(field) {
-      const data = getData();
-      const byScenario = {};
-
-      data.forEach(item => {
-        if (!byScenario[item.scenario_id]) byScenario[item.scenario_id] = {};
-        byScenario[item.scenario_id][item.avaliador] = item;
-      });
-
-      const pairs = [];
-      Object.keys(byScenario).forEach(sid => {
-        const pair = byScenario[sid];
-        if (pair.Duda && pair.Luka) {
-          pairs.push([Number(pair.Duda[field]), Number(pair.Luka[field])]);
-        }
-      });
-
-      return pairs;
-    }
-
-    function computeWeightedKappa(pairs, categories = [1,2,3,4,5]) {
-      const k = categories.length;
-      const map = {};
-      categories.forEach((c, i) => map[c] = i);
-
-      if (!pairs.length) return null;
-
-      const O = Array.from({ length: k }, () => Array(k).fill(0));
-
-      pairs.forEach(([a, b]) => {
-        if (map[a] === undefined || map[b] === undefined) return;
-        O[map[a]][map[b]] += 1;
-      });
-
-      const n = pairs.length;
-      const rowTotals = O.map(row => row.reduce((s, v) => s + v, 0));
-      const colTotals = Array.from({ length: k }, (_, j) => O.reduce((s, row) => s + row[j], 0));
-
-      const W = Array.from({ length: k }, (_, i) =>
-        Array.from({ length: k }, (_, j) => {
-          const diff = i - j;
-          return 1 - ((diff * diff) / ((k - 1) * (k - 1)));
-        })
-      );
-
-      let observed = 0;
-      let expected = 0;
-
-      for (let i = 0; i < k; i++) {
-        for (let j = 0; j < k; j++) {
-          observed += W[i][j] * (O[i][j] / n);
-          expected += W[i][j] * ((rowTotals[i] / n) * (colTotals[j] / n));
-        }
+      const byScenario = new Map();
+      for (const item of getData()) {
+        if (!item.scenario_id || !["Duda","Luka"].includes(item.avaliador)) continue;
+        if (!byScenario.has(item.scenario_id)) byScenario.set(item.scenario_id, new Map());
+        const pair = byScenario.get(item.scenario_id);
+        if (pair.has(item.avaliador)) pair.set(item.avaliador, null);
+        else pair.set(item.avaliador, item);
       }
-
-      if (1 - expected === 0) return 1;
-      return (observed - expected) / (1 - expected);
+      const pairs = [];
+      let excluded = 0;
+      for (const pair of byScenario.values()) {
+        const a = pair.get("Duda"), b = pair.get("Luka");
+        if (a && b && notaValida(a[field]) && notaValida(b[field])) {
+          pairs.push([Number(a[field]), Number(b[field])]);
+        } else excluded++;
+      }
+      return { pairs, excluded };
     }
+
+    function computeWeightedKappa(pairs, categories=[1,2,3,4,5]){
+ const k=categories.length; if(k<2 || new Set(categories).size!==k)return null;
+ const map=new Map(categories.map((c,i)=>[c,i]));
+ const O=Array.from({length:k},()=>Array(k).fill(0)); let n=0;
+ for(const [a,b] of pairs){if(!map.has(a)||!map.has(b))continue;O[map.get(a)][map.get(b)]++;n++;}
+ if(n<2)return null;
+ const rows=O.map(row=>row.reduce((s,v)=>s+v,0));
+ const cols=Array.from({length:k},(_,j)=>O.reduce((s,row)=>s+row[j],0));
+ let observed=0,expected=0;
+ for(let i=0;i<k;i++)for(let j=0;j<k;j++){const w=(i-j)**2;observed+=w*O[i][j];expected+=w*rows[i]*cols[j];}
+ if(expected===0)return null;
+ return 1-observed*n/expected;
+}
 
     function classifyKappa(kappa) {
       if (kappa === null || Number.isNaN(kappa)) return "Sem dados";
@@ -670,32 +647,24 @@
       ];
 
       const results = metrics.map(m => {
-        const pairs = getPairsByField(m.field);
+        const { pairs, excluded } = getPairsByField(m.field);
         return {
           label: m.label,
           n: pairs.length,
+          excluded,
           kappa: computeWeightedKappa(pairs)
         };
       });
 
-      const valid = results.filter(r => r.kappa !== null);
+      const valid = results.filter(r => Number.isFinite(r.kappa));
       const meanKappa = valid.length ? valid.reduce((s, r) => s + r.kappa, 0) / valid.length : null;
 
-      if (!valid.length) {
-        kappaResultados.innerHTML = `
-          <div class="empty-state">
-            <i data-lucide="sigma" style="width:40px;height:40px;display:block;"></i>
-            <p>Sem pares suficientes de Duda e Luka no mesmo cenário para calcular o Kappa.</p>
-          </div>
-        `;
-        lucide.createIcons();
-        return;
-      }
+
 
       kappaResultados.innerHTML = `
         <div class="kappa-summary">
-          <strong>Kappa médio geral</strong>
-          <span>${meanKappa.toFixed(4)} — ${classifyKappa(meanKappa)}</span>
+          <strong>Média descritiva dos Kappas calculáveis</strong>
+          <span>${meanKappa === null ? 'Indefinida' : meanKappa.toFixed(4)} (${valid.length}/${metrics.length} dimensões)</span>
         </div>
 
         ${results.map(r => `
@@ -706,9 +675,9 @@
             <div class="task-info">
               <div class="task-title">${escapeHTML(r.label)}</div>
               <div class="task-prompt">
-                ${r.kappa === null ? "Sem dados suficientes" : `${r.kappa.toFixed(4)} — ${classifyKappa(r.kappa)}`}
+                ${r.kappa === null ? "Indefinido: menos de dois pares válidos ou desacordo esperado nulo" : `${r.kappa.toFixed(4)} — ${classifyKappa(r.kappa)}`}
               </div>
-              <div class="task-date">Pares comparados: ${r.n}</div>
+              <div class="task-date">Pares válidos: ${r.n} · Cenários excluídos: ${r.excluded}</div>
             </div>
           </div>
         `).join("")}
@@ -725,6 +694,7 @@
         const count = await importCsv(file, "Duda");
         renderSummary();
         renderAvaliacoes();
+        renderKappa();
         showToast(`${count} avaliação(ões) da Duda importada(s).`);
       } catch (error) {
         console.error(error);
